@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>SimCity Lite — Large</title>
+<style>
+:root{--bg:#071428;--panel:rgba(11,18,32,0.6);--white:#eef2ff;}
+html,body{height:100%;margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial;background:linear-gradient(180deg,#071428 0%, #0b1a2a 100%);color:var(--white);-webkit-user-select:none}
+#app{display:flex;flex-direction:column;height:100vh;overflow:hidden}
+header{display:flex;align-items:center;padding:10px;border-bottom:1px solid rgba(255,255,255,0.03)}
+h1{font-size:15px;margin:0}
+.controls{margin-left:auto;display:flex;gap:8px;align-items:center}
+.btn{background:rgba(255,255,255,0.04);padding:7px;border-radius:9px;color:var(--white);font-weight:600;font-size:13px}
+#stage{position:relative;flex:1;display:flex;overflow:hidden}
+canvas{display:block;touch-action:none}
+#stats{position:absolute;right:8px;top:68px;background:var(--panel);padding:10px;border-radius:10px;width:170px;backdrop-filter:blur(6px);z-index:6;font-size:13px}
+#toolbar{position:fixed;left:0;right:0;bottom:0;height:100px;background:#fff;display:flex;align-items:center;gap:8px;padding:10px;box-sizing:border-box}
+.tool{flex:0 0 64px;height:64px;border-radius:10px;background:#f6f6f6;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#111;border:2px solid rgba(0,0,0,0.06)}
+.tool.active{transform:translateY(-4px);box-shadow:0 12px 30px rgba(0,0,0,0.12)}
+#goal{position:fixed;left:12px;bottom:120px;background:rgba(255,255,255,0.05);padding:8px;border-radius:8px;font-size:13px;z-index:5}
+#win{position:fixed;left:0;right:0;top:0;bottom:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.6);z-index:200}
+#win .card{background:#fff;padding:20px;border-radius:12px;color:#111;text-align:center}
+#notif{position:fixed;left:50%;transform:translateX(-50%);top:18px;background:rgba(0,0,0,0.75);color:#fff;padding:8px 12px;border-radius:8px;display:none;z-index:500}
+.minimap{width:150px;height:90px;border-radius:8px;background:rgba(255,255,255,0.03);padding:6px;box-sizing:border-box}
+</style>
+</head>
+<body>
+<div id="app">
+  <header><h1>SimCity Lite — Large</h1>
+    <div class="controls">
+      <div id="pauseBtn" class="btn">Pause</div>
+      <div id="speedDown" class="btn">-</div>
+      <div id="speedLabel" class="btn">1x</div>
+      <div id="speedUp" class="btn">+</div>
+      <div id="saveBtn" class="btn">Save</div>
+      <div id="loadBtn" class="btn">Load</div>
+    </div>
+  </header>
+
+  <div id="stage">
+    <canvas id="world"></canvas>
+
+    <div id="stats" aria-hidden>
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <div><div style="color:#9aa6b3;font-size:12px">Population</div><div id="pop" style="font-weight:700">0</div></div>
+        <div class="minimap" id="minimap"></div>
+      </div>
+      <div style="margin-top:8px"><div style="color:#9aa6b3;font-size:12px">Happiness</div><div id="hap" style="font-weight:700">50%</div></div>
+      <div style="margin-top:8px"><div style="color:#9aa6b3;font-size:12px">Power</div><div id="pow" style="font-weight:700">0 / 0</div></div>
+      <div style="margin-top:8px"><div style="color:#9aa6b3;font-size:12px">Pollution</div><div id="poll" style="font-weight:700">0%</div></div>
+      <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center"><div><div style="color:#9aa6b3;font-size:12px">Money</div><div id="money" style="font-weight:700">INFINITE</div></div><div id="ach" style="font-weight:700">🏆0</div></div>
+      <hr style="opacity:0.06;margin-top:8px">
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><button id="undoBtn" class="btn">Undo</button><button id="exportBtn" class="btn">Export</button><button id="importBtn" class="btn">Import</button><button id="resetBtn" class="btn">Reset</button></div>
+    </div>
+
+    <div id="goal">Goal: 50,000 population & 90% happiness</div>
+    <div id="win"><div class="card"><h2>🎉 YOU WIN! 🎉</h2><p> Huge city — well done!</p><div id="playAgain" class="btn" style="margin-top:8px">Play Again</div></div></div>
+    <div id="notif"></div>
+  </div>
+
+  <div id="toolbar" role="toolbar"></div>
+</div>
+
+<script>
+(() => {
+  // --- CONFIG ---
+  const GRID_COLS = 80, GRID_ROWS = 80;            // Large
+  const BASE_TILE_SIZE = 20;                      // smaller tile for big grid
+  const MIN_ZOOM = 0.5, MAX_ZOOM = 2.2;
+  const STORAGE_KEY = 'simcity_large_save_v1';
+  const UNDO_LIMIT = 12;
+
+  // Tile enums
+  const EMPTY=0, ROAD=1, RES=2, COM=3, IND=4, POWER=5, PARK=6, BULL=7;
+  const TOOLS=[
+    {name:'Road', id:ROAD, color:'#8c8c8c', label:'Road'},
+    {name:'House', id:RES, color:'#2f9cff', label:'Res'},
+    {name:'Shop', id:COM, color:'#ffd54f', label:'Com'},
+    {name:'Factory', id:IND, color:'#e65b57', label:'Ind'},
+    {name:'Power', id:POWER, color:'#ff9a3c', label:'Pow'},
+    {name:'Park', id:PARK, color:'#2b8a4a', label:'Park'},
+    {name:'Bulldoze', id:BULL, color:'#222', label:'Del'}
+  ];
+
+  // state
+  const state = {
+    grid:[], currentToolIndex:1, paused:false, simulationSpeed:1, tick:0,
+    money:Infinity, finiteMoney:false, population:0, happiness:50, powerSupply:0, powerDemand:0, pollutionLevel:0,
+    achievements:new Set(), undoStack:[]
+  };
+
+  // canvas + viewport
+  const canvas = document.getElementById('world');
+  const ctx = canvas.getContext('2d', {alpha:false});
+  let devicePR = Math.max(1, window.devicePixelRatio || 1);
+  let tileSize = BASE_TILE_SIZE;
+  let zoom = 1, offsetX = 0, offsetY = 0;
+
+  // input state
+  let isDown=false, pointerMode='tap', pointerStart=null, lastTouch=null;
+  let longPressTimer=null, pinchStartDist=null, pinchStartZoom=null;
+
+  // Tile class
+  class Tile { constructor(type=EMPTY, level=0){ this.type=type; this.level=level; this.powered=false; this.pollution=0; } }
+
+  // initialize grid
+  function initGrid(){
+    state.grid = [];
+    for(let r=0;r<GRID_ROWS;r++){ const row=[]; for(let c=0;c<GRID_COLS;c++) row.push(new Tile()); state.grid.push(row); }
+  }
+
+  // responsive canvas
+  function resizeCanvas(){
+    const rect = document.getElementById('stage').getBoundingClientRect();
+    const cssW = Math.max(320, rect.width);
+    const cssH = Math.max(360, rect.height - 0);
+    devicePR = Math.max(1, window.devicePixelRatio || 1);
+    canvas.style.width = cssW + 'px'; canvas.style.height = cssH + 'px';
+    canvas.width = Math.round(cssW * devicePR); canvas.height = Math.round(cssH * devicePR);
+    ctx.setTransform(devicePR,0,0,devicePR,0,0);
+    clampOffset();
+  }
+
+  function clampOffset(){
+    const viewW = canvas.clientWidth, viewH = canvas.clientHeight;
+    const worldW = GRID_COLS * tileSize * zoom, worldH = GRID_ROWS * tileSize * zoom;
+    if(worldW <= viewW) offsetX = (viewW - worldW) / 2;
+    else offsetX = Math.min(40, Math.max(viewW - worldW - 40, offsetX));
+    if(worldH <= viewH) offsetY = (viewH - worldH) / 2;
+    else offsetY = Math.min(40, Math.max(viewH - worldH - 40, offsetY));
+  }
+
+  // coordinate helpers
+  function screenToWorld(x,y){
+    return {col: Math.floor((x - offsetX) / (tileSize * zoom)), row: Math.floor((y - offsetY) / (tileSize * zoom))};
+  }
+  function worldBounds(col,row){ return col>=0 && row>=0 && col<GRID_COLS && row<GRID_ROWS; }
+
+  // push undo
+  function cloneGrid(){ return state.grid.map(r => r.map(t => ({type:t.type, level:t.level, pollution:t.pollution}))); }
+  function pushUndo(){ state.undoStack.push(cloneGrid()); if(state.undoStack.length>UNDO_LIMIT) state.undoStack.shift(); }
+  function doUndo(){
+    if(state.undoStack.length===0){ showNotif('Nothing to undo'); return; }
+    const s = state.undoStack.pop();
+    for(let r=0;r<GRID_ROWS;r++) for(let c=0;c<GRID_COLS;c++){ const v = s[r][c]; state.grid[r][c].type=v.type; state.grid[r][c].level=v.level; state.grid[r][c].pollution=v.pollution; }
+    showNotif('Undone'); saveState(false);
+  }
+
+  // place tile (with money check)
+  function placeTileAt(col,row,toolId){
+    if(!worldBounds(col,row)) return;
+    pushUndo();
+    if(toolId===BULL){ state.grid[row][col]= new Tile(); playTone('del'); }
+    else{
+      if(state.finiteMoney){
+        const cost = {1:5,2:20,3:30,4:50,5:80,6:15}[toolId]||10;
+        if(state.money < cost){ showNotif('Not enough money'); return; }
+        state.money -= cost;
+      }
+      state.grid[row][col] = new Tile(toolId,0); playTone('place');
+    }
+    saveState(false);
+  }
+
+  // simulation same logic, but optimized: only compute arrays, limited passes
+  function updateSimulation(){
+    state.tick++;
+    if(state.tick % Math.max(1, Math.floor(30 / state.simulationSpeed)) !== 0) return;
+    state.powerSupply=0; state.powerDemand=0; state.population=0;
+    let total_res=0, total_com=0, total_ind=0, total_poll=0;
+
+    // count power supply
+    for(let r=0;r<GRID_ROWS;r++) for(let c=0;c<GRID_COLS;c++) if(state.grid[r][c].type===POWER) state.powerSupply += 50*(state.grid[r][c].level+1);
+
+    // power distance (multi-pass)
+    const INF=1e6;
+    const pd = Array.from({length:GRID_ROWS}, ()=> Array(GRID_COLS).fill(INF));
+    for(let r=0;r<GRID_ROWS;r++) for(let c=0;c<GRID_COLS;c++) if(state.grid[r][c].type===POWER) pd[r][c]=0;
+    for(let pass=0; pass<10; pass++){
+      for(let r=0;r<GRID_ROWS;r++) for(let c=0;c<GRID_COLS;c++) if(pd[r][c]===0){
+        [[-1,0],[1,0],[0,-1],[0,1]].forEach(([dr,dc])=>{ const nr=r+dr,nc=c+dc; if(nr>=0&&nr<GRID_ROWS&&nc>=0&&nc<GRID_COLS) pd[nr][nc]=Math.min(pd[nr][nc], pd[r][c]+1); });
+      }
+    }
+
+    // update tiles
+    for(let r=0;r<GRID_ROWS;r++){
+      for(let c=0;c<GRID_COLS;c++){
+        const t = state.grid[r][c];
+        if(t.type===EMPTY){ t.powered=false; continue; }
+        const d = pd[r][c];
+        t.powered = d <= 5;
+        if(t.type===IND){
+          total_ind++; t.pollution = Math.min(100, t.pollution + 2); total_poll += t.pollution;
+          [[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]].forEach(([dr,dc])=>{ const nr=r+dr,nc=c+dc; if(nr>=0&&nr<GRID_ROWS&&nc>=0&&nc<GRID_COLS) state.grid[nr][nc].pollution = Math.min(100, state.grid[nr][nc].pollution + 1); });
+        } else t.pollution = Math.max(0, t.pollution - 1);
+        if(t.powered){
+          if(t.type===RES){ total_res++; state.population += 8*(t.level+1); }
+          else if(t.type===COM) total_com++;
+        }
+      }
+    }
+
+    state.pollutionLevel = total_poll / Math.max(1, GRID_ROWS * GRID_COLS * 10);
+    const power_shortage = Math.max(0, state.powerDemand - state.powerSupply) / Math.max(1, state.powerDemand || 1);
+    const pollution_factor = Math.max(0, 1 - state.pollutionLevel / 50);
+    const park_count = state.grid.flat().filter(t=>t.type===PARK).length;
+    const park_bonus = Math.min(10, total_res / 10);
+    const park_factor = park_count / Math.max(1, total_res / 20);
+    state.happiness = Math.max(0, Math.min(100, 50 + (pollution_factor * 30) - (power_shortage * 40) + park_bonus + park_factor * 20));
+
+    const growth_chance = state.happiness > 70 ? 0.02 : 0.005;
+    for(let r=0;r<GRID_ROWS;r++) for(let c=0;c<GRID_COLS;c++) { const t=state.grid[r][c]; if([RES,COM,IND].includes(t.type) && t.level<3 && Math.random() < growth_chance && t.powered) t.level++; }
+
+    const total_res_count = state.grid.flat().filter(t=>t.type===RES).length;
+    const total_com_count = state.grid.flat().filter(t=>t.type===COM).length;
+    const total_ind_count = state.grid.flat().filter(t=>t.type===IND).length;
+    state.powerDemand = (total_res_count * 5 + total_com_count * 10 + total_ind_count * 15);
+
+    checkAchievements();
+  }
+
+  // draw only visible tile region
+  function draw(){
+    ctx.clearRect(0,0,canvas.clientWidth, canvas.clientHeight);
+    ctx.fillStyle = '#083123'; ctx.fillRect(0,0,canvas.clientWidth,canvas.clientHeight);
+
+    const viewLeftCol = Math.max(0, Math.floor((-offsetX) / (tileSize * zoom)) - 1);
+    const viewRightCol = Math.min(GRID_COLS-1, Math.ceil((canvas.clientWidth - offsetX) / (tileSize * zoom)) + 1);
+    const viewTopRow = Math.max(0, Math.floor((-offsetY) / (tileSize * zoom)) - 1);
+    const viewBottomRow = Math.min(GRID_ROWS-1, Math.ceil((canvas.clientHeight - offsetY) / (tileSize * zoom)) + 1);
+
+    for(let r = viewTopRow; r<=viewBottomRow; r++){
+      for(let c = viewLeftCol; c<=viewRightCol; c++){
+        const t = state.grid[r][c];
+        const sx = Math.round(c * tileSize * zoom + offsetX);
+        const sy = Math.round(r * tileSize * zoom + offsetY);
+        const s = Math.max(1, Math.round(tileSize * zoom));
+        let color = '#1f6b3f'; // grass
+        if(t.type===ROAD) color = '#8c8c8c';
+        else if(t.type===RES) color = t.powered ? '#2f9cff' : '#646fe0';
+        else if(t.type===COM) color = t.powered ? '#ffd54f' : '#e6c75b';
+        else if(t.type===IND) color = '#e65b57';
+        else if(t.type===POWER) color = '#ff9a3c';
+        else if(t.type===PARK) color = '#2b8a4a';
+        ctx.fillStyle = color; ctx.fillRect(sx, sy, s, s);
+        ctx.strokeStyle = "rgba(0,0,0,0.28)"; ctx.lineWidth = Math.max(1, Math.round(0.6 * zoom)); ctx.strokeRect(sx+0.5, sy+0.5, s-1, s-1);
+        if(t.level>0){ ctx.fillStyle='#fff'; ctx.font = `${Math.max(9, 9*zoom)}px system-ui`; ctx.fillText(String(t.level), sx + Math.max(4, 4*zoom), sy + Math.max(11, 11*zoom)); }
+        if(t.pollution > 20){ const pw = Math.min(s-2, (t.pollution/100)*(s-2)); ctx.fillStyle = '#ff3b3b'; ctx.fillRect(sx+1, sy + s - (2 + Math.round(1*zoom)), pw, Math.max(2, Math.round(2 * zoom))); }
+      }
+    }
+
+    // overlay gently
+    ctx.fillStyle = `rgba(4,8,20,${0.08 + 0.04 * Math.sin(Date.now()/4000)})`;
+    ctx.fillRect(0,0,canvas.clientWidth, canvas.clientHeight);
+
+    // grid lines (light)
+    ctx.strokeStyle = "rgba(0,0,0,0.06)"; ctx.lineWidth = 1;
+    for(let c=viewLeftCol; c<=viewRightCol; c++){ const x = Math.round(c * tileSize * zoom + offsetX) + 0.5; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.clientHeight); ctx.stroke(); }
+    for(let r=viewTopRow; r<=viewBottomRow; r++){ const y = Math.round(r * tileSize * zoom + offsetY) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.clientWidth, y); ctx.stroke(); }
+
+    // HUD update
+    document.getElementById('pop').innerText = Math.floor(state.population).toLocaleString();
+    const hapEl = document.getElementById('hap'); hapEl.innerText = Math.round(state.happiness) + '%'; hapEl.style.color = state.happiness>50 ? '#ffd54f' : '#ff6b6b';
+    document.getElementById('pow').innerText = `${Math.floor(state.powerSupply)} / ${Math.floor(state.powerDemand)}`;
+    const pollPct = Math.round(state.pollutionLevel * 100); document.getElementById('poll').innerText = pollPct + '%';
+    document.getElementById('money').innerText = state.finiteMoney ? Math.max(0, Math.floor(state.money)).toLocaleString() : 'INFINITE';
+    document.getElementById('ach').innerText = '🏆' + state.achievements.size;
+
+    drawMiniMap();
+
+    if(state.population >= 50000 && state.happiness >= 90){ document.getElementById('win').style.display = 'flex'; playTone('win'); award('Mega City'); }
+  }
+
+  // minimap
+  function drawMiniMap(){
+    const el = document.getElementById('minimap');
+    if(!el._c){ const c = document.createElement('canvas'); c.width = el.clientWidth; c.height = el.clientHeight; el.appendChild(c); el._c = c; el._ctx = c.getContext('2d'); }
+    const c = el._c, m = el._ctx;
+    m.fillStyle = '#08291a'; m.fillRect(0,0,c.width,c.height);
+    const cellW = c.width / GRID_COLS, cellH = c.height / GRID_ROWS;
+    for(let r=0;r<GRID_ROWS;r++){
+      for(let col=0; col<GRID_COLS; col++){
+        const t = state.grid[r][col];
+        let color = '#123a28';
+        if(t.type===ROAD) color = '#7f7f7f';
+        else if(t.type===RES) color = '#2a8fff';
+        else if(t.type===COM) color = '#ffd54f';
+        else if(t.type===IND) color = '#e65b57';
+        else if(t.type===POWER) color = '#ff9a3c';
+        else if(t.type===PARK) color = '#2b8a4a';
+        m.fillStyle = color; m.fillRect(Math.floor(col*cellW), Math.floor(r*cellH), Math.ceil(cellW), Math.ceil(cellH));
+      }
+    }
+  }
+
+  // achievements
+  function award(name){ if(state.achievements.has(name)) return; state.achievements.add(name); showNotif('Achievement: ' + name); saveState(false); }
+
+  function checkAchievements(){
+    if(state.population >= 5000) award('City');
+    if(state.population >= 20000) award('Big City');
+    if(state.pollutionLevel < 0.05 && state.population > 200) award('Clean & Green');
+    if(state.achievements.size >= 6) award('Collector');
+  }
+
+  // tiny audio (synth)
+  let audioCtx=null;
+  function ensureAudio(){ if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); }
+  function playTone(kind='place'){
+    try{
+      ensureAudio();
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type='sine';
+      if(kind==='place'){ o.frequency.value=700; g.gain.value=0.02; }
+      else if(kind==='del'){ o.frequency.value=220; g.gain.value=0.03; }
+      else if(kind==='win'){ o.frequency.value=880; g.gain.value=0.05; }
+      o.connect(g); g.connect(audioCtx.destination); o.start(); g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.14); setTimeout(()=>o.stop(),160);
+    }catch(e){}
+  }
+
+  // input handlers (touch + mouse)
+  const LONG_MS = 600;
+  function pointerDown(x,y){
+    isDown=true; pointerStart={x,y}; lastTouch={x,y};
+    longPressTimer = setTimeout(()=>{ const p = screenToWorld(x,y); placeTileAt(p.col, p.row, BULL); longPressTimer=null; saveState(false); }, LONG_MS);
+  }
+  function pointerMove(x,y){
+    if(!isDown) return;
+    const dx = x - pointerStart.x, dy = y - pointerStart.y;
+    if(Math.hypot(dx,dy) > 6){
+      if(longPressTimer){ clearTimeout(longPressTimer); longPressTimer=null; }
+      pointerMode='pan'; offsetX += (x - lastTouch.x); offsetY += (y - lastTouch.y); clampOffset();
+    }
+    lastTouch={x,y};
+  }
+  function pointerUp(x,y){
+    if(longPressTimer){ clearTimeout(longPressTimer); longPressTimer=null; }
+    if(pointerMode === 'tap'){
+      const p = screenToWorld(x,y); const tool = TOOLS[state.currentToolIndex].id; placeTileAt(p.col, p.row, tool);
+    }
+    pointerMode='tap'; isDown=false;
+  }
+
+  canvas.addEventListener('touchstart', (e)=>{ e.preventDefault(); if(e.touches.length===1){ const t=e.touches[0], r=canvas.getBoundingClientRect(); pointerDown(t.clientX - r.left, t.clientY - r.top); } else if(e.touches.length===2){ if(longPressTimer){ clearTimeout(longPressTimer); longPressTimer=null; } const a=e.touches[0], b=e.touches[1]; pinchStartDist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); pinchStartZoom = zoom; } }, {passive:false});
+  canvas.addEventListener('touchmove', (e)=>{ e.preventDefault(); if(e.touches.length===1){ const t=e.touches[0], r=canvas.getBoundingClientRect(); pointerMove(t.clientX - r.left, t.clientY - r.top); } else if(e.touches.length===2){ const a=e.touches[0], b=e.touches[1]; const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); if(pinchStartDist && pinchStartZoom){ const factor = dist / pinchStartDist; zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, pinchStartZoom * factor)); clampOffset(); } } }, {passive:false});
+  canvas.addEventListener('touchend', (e)=>{ e.preventDefault(); if(e.touches.length===0){ const p = lastTouch || pointerStart || {x:0,y:0}; pointerUp(p.x, p.y); pinchStartDist=null; pinchStartZoom=null; } }, {passive:false});
+
+  canvas.addEventListener('mousedown', (ev)=>{ ev.preventDefault(); pointerDown(ev.offsetX, ev.offsetY); });
+  canvas.addEventListener('mousemove', (ev)=>{ if(isDown) pointerMove(ev.offsetX, ev.offsetY); });
+  window.addEventListener('mouseup', (ev)=>{ if(isDown) pointerUp(ev.offsetX, ev.offsetY); });
+
+  canvas.addEventListener('wheel', (e)=>{ e.preventDefault(); const delta = -e.deltaY; const factor = delta>0 ? 1.06 : 0.94; const newZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom * factor)); const rect = canvas.getBoundingClientRect(); const mx = e.clientX - rect.left, my = e.clientY - rect.top; const wx = (mx - offsetX) / (tileSize * zoom), wy = (my - offsetY) / (tileSize * zoom); zoom = newZ; offsetX = mx - wx * (tileSize * zoom); offsetY = my - wy * (tileSize * zoom); clampOffset(); }, {passive:false});
+
+  // toolbar build
+  const toolbar = document.getElementById('toolbar');
+  function buildToolbar(){
+    toolbar.innerHTML=''; TOOLS.forEach((t, idx)=>{ const el = document.createElement('div'); el.className='tool' + (idx===state.currentToolIndex ? ' active' : ''); el.dataset.idx = idx; el.innerHTML = `<div style="width:30px;height:30px;border-radius:6px;background:${t.color};margin-bottom:6px"></div><div style="font-weight:700">${t.label}</div>`; el.addEventListener('click', ()=> { state.currentToolIndex = idx; updateToolbar(); }); toolbar.appendChild(el); }); }
+  function updateToolbar(){ [...toolbar.children].forEach((c,i)=> c.classList.toggle('active', i===state.currentToolIndex)); }
+
+  // Save / load / export / import
+  function saveState(showMsg=true){
+    try{
+      const s = { grid: cloneGrid(), currentToolIndex: state.currentToolIndex, simulationSpeed: state.simulationSpeed, paused: state.paused, zoom, offsetX, offsetY, money: state.money, finiteMoney: state.finiteMoney, achievements: Array.from(state.achievements) };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
+      if(showMsg) showNotif('Saved to device');
+    }catch(e){ if(showMsg) showNotif('Save failed'); }
+  }
+  function loadState(showMsg=true){
+    try{
+      const s = JSON.parse(localStorage.getItem(STORAGE_KEY));
+      if(!s){ if(showMsg) showNotif('No save found'); return; }
+      for(let r=0;r<GRID_ROWS;r++) for(let c=0;c<GRID_COLS;c++){ const v = s.grid[r][c]; state.grid[r][c].type = v.type; state.grid[r][c].level = v.level; state.grid[r][c].pollution = v.pollution || 0; }
+      state.currentToolIndex = s.currentToolIndex || 0; state.simulationSpeed = s.simulationSpeed || 1; state.paused = !!s.paused; zoom = s.zoom || zoom; offsetX = s.offsetX || offsetX; offsetY = s.offsetY || offsetY; state.money = s.money === undefined ? state.money : s.money; state.finiteMoney = !!s.finiteMoney; state.achievements = new Set(s.achievements || []);
+      updateToolbar(); if(showMsg) showNotif('Loaded');
+    }catch(e){ if(showMsg) showNotif('Load failed'); }
+  }
+
+  document.getElementById('saveBtn').addEventListener('click', ()=> saveState(true));
+  document.getElementById('loadBtn').addEventListener('click', ()=> loadState(true));
+  document.getElementById('speedUp').addEventListener('click', ()=> { state.simulationSpeed = Math.min(10, state.simulationSpeed + 1); document.getElementById('speedLabel').innerText = state.simulationSpeed + 'x'; });
+  document.getElementById('speedDown').addEventListener('click', ()=> { state.simulationSpeed = Math.max(1, state.simulationSpeed - 1); document.getElementById('speedLabel').innerText = state.simulationSpeed + 'x'; });
+  document.getElementById('pauseBtn').addEventListener('click', ()=> { state.paused = !state.paused; document.getElementById('pauseBtn').innerText = state.paused ? 'Resume' : 'Pause'; });
+  document.getElementById('undoBtn').addEventListener('click', doUndo);
+  document.getElementById('exportBtn').addEventListener('click', ()=> { const out = JSON.stringify({grid: cloneGrid(), meta:{speed: state.simulationSpeed}}); prompt('Copy your city JSON:', out); });
+  document.getElementById('importBtn').addEventListener('click', ()=> { const s = prompt('Paste city JSON:'); if(!s) return; try{ const data = JSON.parse(s); if(!data.grid) { showNotif('Invalid import'); return; } pushUndo(); for(let r=0;r<GRID_ROWS;r++) for(let c=0;c<GRID_COLS;c++){ const g = data.grid[r][c]; state.grid[r][c].type = g.type; state.grid[r][c].level = g.level; state.grid[r][c].pollution = g.pollution || 0; } showNotif('Imported'); saveState(false);}catch(e){ showNotif('Import failed'); } });
+  document.getElementById('resetBtn').addEventListener('click', ()=> { if(confirm('Reset city?')){ initGrid(); state.population=0; state.happiness=50; state.achievements.clear(); state.undoStack=[]; saveState(false); showNotif('City reset'); } });
+  document.getElementById('playAgain').addEventListener('click', ()=>{ initGrid(); state.population=0; state.happiness=50; document.getElementById('win').style.display='none'; saveState(false); });
+
+  // notifications
+  let notifTimer = null;
+  function showNotif(txt, dur=1400){ const n = document.getElementById('notif'); n.innerText = txt; n.style.display='block'; if(notifTimer) clearTimeout(notifTimer); notifTimer = setTimeout(()=> { n.style.display='none'; notifTimer = null; }, dur); }
+
+  // achievements check
+  function checkAchievementsOnStart(){ if(state.achievements.size>0) showNotif('Achievements: ' + state.achievements.size); }
+
+  // autosave
+  setInterval(()=> saveState(false), 9000);
+
+  // audio small wrapper
+  function playTone(kind){ try{ if(kind==='place') playTone_inner('place'); else if(kind==='del') playTone_inner('del'); else if(kind==='win') playTone_inner('win'); }catch(e){} }
+  function playTone_inner(kind){ try{ if(!window.__a){ window.__a = new (window.AudioContext||window.webkitAudioContext)(); } const ac = window.__a; const o = ac.createOscillator(), g = ac.createGain(); o.type='sine'; if(kind==='place'){ o.frequency.value=720; g.gain.value=0.02; } else if(kind==='del'){ o.frequency.value=220; g.gain.value=0.03; } else { o.frequency.value=880; g.gain.value=0.05; } o.connect(g); g.connect(ac.destination); o.start(); g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 0.15); setTimeout(()=>o.stop(),160); }catch(e){} }
+
+  // start loop
+  function loop(){ if(!state.paused) updateSimulation(); draw(); requestAnimationFrame(loop); }
+
+  // initialization
+  function bootstrap(){
+    initGrid();
+    // try load
+    const s = localStorage.getItem(STORAGE_KEY); if(s) loadState(false);
+    resizeCanvas();
+    // center camera
+    offsetX = (canvas.clientWidth - GRID_COLS * tileSize * zoom) / 2; offsetY = 20;
+    pushUndo(); buildToolbar(); updateToolbar();
+    checkAchievementsOnStart();
+    requestAnimationFrame(loop);
+  }
+
+  // build toolbar
+  function buildToolbar(){ toolbar.innerHTML=''; TOOLS.forEach((t, idx)=>{ const el = document.createElement('div'); el.className='tool' + (idx===state.currentToolIndex ? ' active' : ''); el.dataset.idx = idx; el.innerHTML = `<div style="width:30px;height:30px;border-radius:6px;background:${t.color};margin-bottom:6px"></div><div style="font-weight:700">${t.label}</div>`; el.addEventListener('click', ()=> { state.currentToolIndex = idx; updateToolbar(); }); toolbar.appendChild(el); }); }
+  function updateToolbar(){ [...toolbar.children].forEach((c,i)=> c.classList.toggle('active', i===state.currentToolIndex)); }
+
+  // event wiring
+  window.addEventListener('resize', resizeCanvas);
+
+  // start
+  bootstrap();
+})();
+</script>
+</body>
+</html>
